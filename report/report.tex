@@ -1,0 +1,253 @@
+% !TEX program = xelatex
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xepersian}
+
+\settextfont{Vazirmatn}
+\setlatintextfont{Helvetica Neue}
+\setdigitfont{Vazirmatn}
+
+\definecolor{codebg}{RGB}{245,246,248}
+\definecolor{keyword}{RGB}{140,30,120}
+\definecolor{strcolor}{RGB}{20,110,60}
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{keyword}\bfseries,
+  stringstyle=\color{strcolor},
+  commentstyle=\color{gray},
+  backgroundcolor=\color{codebg},
+  frame=single, framerule=0pt,
+  breaklines=true,
+  showstringspaces=false,
+}
+
+\title{\textbf{تحلیل‌گر نیت خرید مشتریان فارسی‌زبان با مدل‌های زبانی بزرگ}\\
+\large گزارش آموزشی طراحی و پیاده‌سازی
+\lr{(Persian Sales Intent Analyzer)}}
+\author{مانی}
+\date{تیر ۱۴۰۵}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+در این پروژه یک سامانهٔ کامل و ماژولار برای تحلیل پیام‌های فارسی مشتریان فروشگاه اینترنتی طراحی و پیاده‌سازی شده است. سامانه با ترکیب یک خط لولهٔ نرمال‌سازی متن فارسی، مهندسی پرامپت مبتنی بر زنجیرهٔ استدلال
+(\lr{Chain of Thought})
+و نمونه‌های آموزشی
+(\lr{Few-Shot})،
+و اعتبارسنجی خروجی ساختاریافته با
+\lr{Pydantic}،
+برای هر پیام مشتری یک تحلیل قابل پردازش ماشینی تولید می‌کند: احساس، نیت، احتمال تبدیل به خرید، فوریت و استدلال. کل سامانه به‌صورت محلی با
+\lr{Ollama}
+و مدل
+\lr{qwen2.5:7b}
+اجرا می‌شود و از طریق یک سرویس
+\lr{FastAPI}
+قابل اتصال به ابزارهای اتوماسیون مانند
+\lr{n8n}
+است.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{مقدمه و صورت مسئله}
+تیم‌های فروش روزانه با حجم زیادی پیام متنی از مشتریان روبه‌رو هستند: «این گوشی موجوده؟»، «قیمتش چنده؟»، «سفارش قبلیم خراب رسید!». تشخیص اینکه کدام پیام یک \emph{سرنخ داغ فروش} است و کدام یک شکایت، اگر دستی انجام شود کند و پرخطاست.
+
+هدف این پروژه ساخت سامانه‌ای است که:
+\begin{itemize}
+  \item پیام خامِ (و اغلب کثیفِ) فارسی را دریافت کند؛
+  \item آن را از نظر زبانی نرمال‌سازی کند؛
+  \item با یک مدل زبانی بزرگ تحلیل کند؛
+  \item و خروجی را نه به‌صورت متن آزاد، بلکه به‌صورت \textbf{JSON ساختاریافته و اعتبارسنجی‌شده} تحویل دهد تا مستقیماً در نرم‌افزارهای دیگر (CRM، اتوماسیون n8n و...) مصرف شود.
+\end{itemize}
+
+\section{معماری کلی سامانه}
+سامانه از پنج لایهٔ مستقل تشکیل شده است که هر کدام جداگانه قابل تست‌اند:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{لایه} & \textbf{ماژول} & \textbf{مسئولیت} \\
+\midrule
+۱. نرمال‌سازی & \lr{normalizer.py} & پاک‌سازی و استانداردسازی متن فارسی \\
+۲. طرح‌واره & \lr{schema.py} & تعریف ساختار خروجی با \lr{Pydantic} \\
+۳. پرامپت & \lr{prompts.py} & نقش سیستم، معیارها و مثال‌های \lr{Few-Shot} \\
+۴. موتور & \lr{engine.py} & فراخوانی \lr{LLM}، اعتبارسنجی و ترمیم خطا \\
+۵. سرویس & \lr{api/app.py} & ارائهٔ \lr{REST API} برای اتصال به \lr{n8n} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+نکتهٔ معماری مهم، الگوی \lr{Provider} است: موتور به یک اینترفیس انتزاعی
+\lr{LLMProvider}
+وابسته است، نه به یک سرویس خاص. در نتیجه جابه‌جایی بین
+\lr{Ollama}
+محلی و هر
+\lr{API}
+سازگار با
+\lr{OpenAI}
+فقط با تغییر یک خط انجام می‌شود و در تست‌ها نیز یک
+\lr{FakeProvider}
+جایگزین مدل واقعی می‌شود.
+
+\section{خط لولهٔ نرمال‌سازی فارسی}
+متن واقعی مشتری پر از نویز است: حروف عربی (ي، ك)، ارقام عربی، تگ‌های
+\lr{HTML}
+کپی‌شده از وب، ایموجی، و کشیدگی حروف («سلامممم»). هر کدام از این‌ها می‌تواند کیفیت تحلیل مدل را پایین بیاورد یا توکن هدر بدهد.
+
+نرمال‌سازها به‌صورت گام‌های نام‌دار پیاده شده‌اند تا هم جداگانه تست شوند و هم گزارش تغییرات تولید کنند:
+
+\begin{latin}
+\begin{lstlisting}
+class PersianNormalizer:
+    def unify_characters(self, text):   # Arabic -> Persian
+        return text.translate(ARABIC_TO_PERSIAN).translate(DIGIT_MAP)
+
+    def collapse_elongation(self, text):  # "salammmm" -> "salamm"
+        return ELONGATION_RE.sub(r"\1\1", text)
+
+    def fix_zwnj(self, text):  # "mi kham" -> "mi-ZWNJ-kham"
+        return MI_PREFIX_RE.sub(lambda m: m.group(1) + ZWNJ, text)
+\end{lstlisting}
+\end{latin}
+
+گام اصلاح نیم‌فاصله (\lr{ZWNJ}) مخصوص زبان فارسی است: پیشوند «می» و پسوندهایی مانند «ها» و «ترین» باید با نیم‌فاصله بچسبند، نه فاصلهٔ کامل. این جزئیات همان چیزی است که یک سیستم عمومی انگلیسی‌محور از دست می‌دهد.
+
+\section{مهندسی پرامپت: قلب پروژه}
+\subsection{نقش‌دهی و زنجیرهٔ استدلال}
+پرامپت سیستم به مدل نقش «تحلیل‌گر خبرهٔ رفتار مشتری» می‌دهد و از آن می‌خواهد چهار مرحلهٔ مشخص را طی کند (تشخیص لحن، تشخیص نیت، امتیازدهی طبق معیار، تعیین فوریت). این همان
+\lr{Chain of Thought}
+هدایت‌شده است: به‌جای اینکه مدل مستقیم عدد بدهد، مسیر استدلال برایش قدم‌به‌قدم تعریف شده تا خطای امتیازدهی کاهش یابد.
+
+\subsection{معیارهای امتیازدهی صریح}
+به‌جای واگذاری قضاوت به سلیقهٔ مدل، معیارها عددی و صریح‌اند؛ مثلاً:
+\begin{itemize}
+  \item پرسش از موجودی/رنگ/ارسال $\Rightarrow$ احتمال ۰٫۷ تا ۰٫۹۵
+  \item پرسش کلی قیمت $\Rightarrow$ احتمال ۰٫۴ تا ۰٫۶
+  \item مقایسه با رقبا $\Rightarrow$ احتمال ۰٫۲ تا ۰٫۴
+  \item شکایت از خرید قبلی $\Rightarrow$ احتمال نزدیک صفر
+\end{itemize}
+
+\subsection{نمونه‌های \lr{Few-Shot} به‌عنوان لنگر کالیبراسیون}
+چهار جفت «پیام $\rightarrow$ تحلیل نمونه» در تاریخچهٔ گفت‌وگو قرار می‌گیرد. این مثال‌ها دو کار می‌کنند: قالب
+\lr{JSON}
+را تثبیت می‌کنند و مقیاس امتیازدهی را کالیبره می‌کنند (مدل می‌بیند «فقط قیمت پرسیدن» یعنی ۰٫۵، نه ۰٫۹).
+
+\section{خروجی ساختاریافته با \lr{Pydantic}}
+ساختار خروجی با
+\lr{Pydantic}
+تعریف و \textbf{اجباری} شده است:
+
+\begin{latin}
+\begin{lstlisting}
+class IntentAnalysis(BaseModel):
+    sentiment: Sentiment          # positive | neutral | negative
+    intent: Intent                # purchase | price_inquiry | ...
+    purchase_probability: float = Field(ge=0.0, le=1.0)
+    urgency: int = Field(ge=1, le=5)
+    reasoning: str
+\end{lstlisting}
+\end{latin}
+
+مزیت کلیدی: اگر مدل عددی خارج از بازه بدهد (مثلاً ۱٫۷) یا فیلدی را جا بیندازد، اعتبارسنجی شکست می‌خورد و سامانه \emph{قبل از} رسیدن دادهٔ خراب به پایین‌دست جلوی آن را می‌گیرد.
+
+\section{موتور \lr{LLM} و حلقهٔ ترمیم خطا}
+موتور با دمای صفر
+(\lr{Temperature=0})
+و بذر ثابت
+(\lr{seed=42})
+کار می‌کند تا خروجی برای ورودی یکسان قطعی و قابل تست باشد. مهم‌تر از آن، حلقهٔ \textbf{ترمیم طرح‌واره} است: اگر خروجی مدل
+\lr{JSON}
+نامعتبر باشد، همان خروجیِ خراب به‌همراه پیام خطا به مدل برگردانده می‌شود و مدل فرصت اصلاح دارد:
+
+\begin{latin}
+\begin{lstlisting}
+for attempt in range(1 + self.max_retries):
+    raw = self.provider.chat(messages)
+    try:
+        return self._parse(raw)          # Pydantic validation
+    except (ValidationError, ValueError) as exc:
+        messages += [
+            {"role": "assistant", "content": raw},
+            {"role": "user", "content": f"Invalid: {exc}. Return valid JSON only."},
+        ]
+\end{lstlisting}
+\end{latin}
+
+این الگو (\lr{self-repair loop}) همان تکنیکی است که کتابخانه‌هایی مانند
+\lr{Instructor}
+درون خود دارند؛ در اینجا برای شفافیت آموزشی، بدون وابستگی اضافه پیاده‌سازی شده است.
+
+\section{سرویس \lr{REST} و اتصال به \lr{n8n}}
+یک سرویس
+\lr{FastAPI}
+تحلیل‌گر را روی
+\lr{HTTP}
+عرضه می‌کند:
+
+\begin{latin}
+\begin{lstlisting}
+POST /analyze
+{"text": "..."}   ->   {"sentiment": ..., "purchase_probability": ...}
+\end{lstlisting}
+\end{latin}
+
+در مخزن، یک گردش‌کار نمونهٔ
+\lr{n8n}
+(\lr{examples/n8n\_workflow.json})
+قرار دارد که پیام ورودی وب‌هوک را به این سرویس می‌فرستد و بر اساس آستانهٔ
+\lr{purchase\_probability >= 0.7}
+سرنخ را به تیم فروش یا صف پشتیبانی مسیردهی می‌کند. همین الگو برای تلگرام، اینستاگرام یا هر کانال دیگری قابل تکرار است.
+
+\section{ارزیابی و نتایج}
+\subsection{تست‌های واحد}
+هشت تست برای نرمال‌ساز و پنج تست برای موتور نوشته شده است؛ موتور با یک
+\lr{FakeProvider}
+قطعی تست می‌شود تا رفتار ترمیم خطا بدون نیاز به مدل واقعی راستی‌آزمایی شود (ورودی نامعتبر، عدد خارج از بازه، تسلیم پس از سقف تلاش).
+
+\subsection{سناریوهای واقعی}
+هفت پرسونای مشتری (آمادهٔ خرید، عجول، قیمت‌گیر، شکاک، ناراضی، فنی، سرگردان) با پیام‌های عمداً کثیف (ایموجی، \lr{HTML}، حروف عربی، کشیدگی) به سامانه داده شد. نتایج در جدول زیر و نمودار شکل~\ref{fig:probs} آمده است:
+
+\begin{center}
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{پرسونا} & \textbf{نیت تشخیصی} & \textbf{احتمال خرید} & \textbf{فوریت} \\
+\midrule
+\input{results_table.tex}
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\textwidth]{probabilities.png}
+  \caption{احتمال تبدیل پیش‌بینی‌شده برای هر پرسونای مشتری}
+  \label{fig:probs}
+\end{figure}
+
+ترتیب نسبی نتایج با شهود انسانی سازگار است: مشتری آمادهٔ خرید و مشتری فنی بالاترین احتمال را می‌گیرند، مشتری ناراضی نزدیک صفر، و قیمت‌گیرِ خالی در میانه می‌ایستد.
+
+\section{جمع‌بندی و مسیرهای توسعه}
+این پروژه نشان می‌دهد چگونه می‌توان یک
+\lr{LLM}
+را به‌عنوان یک \emph{جزء نرم‌افزاری قابل اتکا} ــ نه یک چت‌بات ــ در سیستم واقعی به کار گرفت: ورودی کنترل‌شده (نرمال‌سازی)، رفتار کنترل‌شده (پرامپت معیاردار و دمای صفر) و خروجی کنترل‌شده (طرح‌وارهٔ اجباری + ترمیم خودکار).
+
+مسیرهای توسعهٔ بعدی:
+\begin{itemize}
+  \item ساخت مجموعه‌دادهٔ برچسب‌خورده و سنجش کمی دقت (\lr{F1} روی نیت‌ها، \lr{MAE} روی احتمال)؛
+  \item \lr{A/B} کردن پرامپت‌ها با یک حلقهٔ ارزیابی خودکار؛
+  \item افزودن حافظهٔ مکالمه برای تحلیل رشتهٔ پیام‌های یک مشتری؛
+  \item استقرار کامل گردش‌کار \lr{n8n} روی کانال‌های واقعی (تلگرام/واتس‌اپ).
+\end{itemize}
+
+\end{document}

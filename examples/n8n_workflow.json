@@ -1,0 +1,81 @@
+{
+  "name": "Persian Sales Intent Triage",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "customer-message",
+        "responseMode": "responseNode"
+      },
+      "id": "webhook-in",
+      "name": "Incoming Customer Message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8000/analyze",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"text\": \"{{ $json.body.message }}\" }"
+      },
+      "id": "analyze",
+      "name": "Analyze Intent (FastAPI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.purchase_probability }}",
+              "operation": "largerEqual",
+              "value2": 0.7
+            }
+          ]
+        }
+      },
+      "id": "hot-lead-check",
+      "name": "Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"routed_to\": \"sales_team\", \"analysis\": $json } }}"
+      },
+      "id": "respond-hot",
+      "name": "Route to Sales",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [660, -100]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"routed_to\": \"support_queue\", \"analysis\": $json } }}"
+      },
+      "id": "respond-cold",
+      "name": "Route to Support Queue",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [660, 100]
+    }
+  ],
+  "connections": {
+    "Incoming Customer Message": { "main": [[{ "node": "Analyze Intent (FastAPI)", "type": "main", "index": 0 }]] },
+    "Analyze Intent (FastAPI)": { "main": [[{ "node": "Hot Lead?", "type": "main", "index": 0 }]] },
+    "Hot Lead?": {
+      "main": [
+        [{ "node": "Route to Sales", "type": "main", "index": 0 }],
+        [{ "node": "Route to Support Queue", "type": "main", "index": 0 }]
+      ]
+    }
+  }
+}
